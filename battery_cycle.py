@@ -13,11 +13,16 @@ import os
 import shutil
 import sys
 
+import polars as pl
+
 import battery_core as core
 from cycle_metrics import (
+    apply_cycle_range,
     build_cycle_tables,
     diagnose_capacity_quantization,
+    drop_incomplete_last_cycle,
     insert_gap_nan,
+    mark_ce_flags,
     segment_currents,
 )
 from nda_io import load_nda
@@ -47,9 +52,10 @@ def _parse_cycle_range(text: str) -> tuple[int, int]:
     return start, end
 
 
-def main(argv=None) -> int:
+def main(argv=None, return_paths: bool = False):
     parser = argparse.ArgumentParser(description="Neware .nda 长循环双轴图（MATLAB headless）")
-    parser.add_argument("nda", help="输入 .nda 文件")
+    parser.add_argument("nda", help="输入 .nda 文件；配合 --batch 时传目录")
+    parser.add_argument("--batch", action="store_true", help="批量处理目录下全部 .nda，单份失败跳过并汇总")
     parser.add_argument("--backend", choices=("matlab", "origin"), default="matlab")
     parser.add_argument("--outdir", default=os.path.dirname(os.path.abspath(__file__)))
     parser.add_argument("--name", default=None, help="显式覆盖默认输出主干（原名-电流密度-活性质量）")
@@ -66,7 +72,17 @@ def main(argv=None) -> int:
         help="MATLAB 可执行文件；默认先读 MATLAB_BIN，再查 PATH 中的 matlab",
     )
     parser.add_argument("--current-tolerance", type=float, default=0.05, help="倍率分段相对容差")
-    parser.add_argument("--cycle-range", type=_parse_cycle_range, default=None, help="只绘制指定圈区间，如 5:1000")
+    parser.add_argument(
+        "--cycle-range",
+        type=_parse_cycle_range,
+        default=None,
+        help="按原始 1-based 圈号裁剪，如 6:2171；默认裁剪后从 0 重新编号",
+    )
+    parser.add_argument(
+        "--keep-original-cycle-numbers",
+        action="store_true",
+        help="裁剪后保留原始圈号；默认将裁剪起点重编号为 0",
+    )
     parser.add_argument(
         "--require-charge-first",
         action="store_true",
@@ -79,6 +95,59 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--force", action="store_true", help="允许覆盖已有输出")
     args = parser.parse_args(argv)
+
+    if args.batch:
+        if args.name:
+            raise ValueError("--batch 不支持 --name；默认文件名已包含样品与倍率信息")
+        from batch_mode import run_batch
+
+        def process_one(source_path, output_dir):
+            single_argv = [
+                source_path,
+                "--outdir",
+                output_dir,
+                "--backend",
+                args.backend,
+                "--capacity-series",
+                args.capacity_series,
+                "--current-tolerance",
+                str(args.current_tolerance),
+            ]
+            if args.mass_mg is not None:
+                single_argv.extend(["--mass-mg", str(args.mass_mg)])
+            if args.matlab_bin:
+                single_argv.extend(["--matlab-bin", args.matlab_bin])
+            if args.cycle_range is not None:
+                single_argv.extend(["--cycle-range", "%d:%d" % args.cycle_range])
+            if args.keep_original_cycle_numbers:
+                single_argv.append("--keep-original-cycle-numbers")
+            if args.require_charge_first:
+                single_argv.append("--require-charge-first")
+            if args.allow_fragment:
+                single_argv.append("--allow-fragment")
+            if args.force:
+                single_argv.append("--force")
+            return main(single_argv, return_paths=True)
+
+        summary = run_batch(
+            args.nda,
+            args.outdir,
+            process_one,
+            mass_mg=args.mass_mg,
+        )
+        print(
+            "批量汇总: 总文件 %d，分组 %d，成功 %d，重复跳过 %d，失败 %d"
+            % (
+                summary["total_files"],
+                summary["group_count"],
+                summary["render_success"],
+                summary["duplicate_skipped"],
+                summary["failed_total"],
+            )
+        )
+        print("汇总文件:", os.path.join(os.path.abspath(args.outdir), "batch_summary.json"))
+        print("汇总文件:", os.path.join(os.path.abspath(args.outdir), "batch_summary.md"))
+        return 0
 
     source = os.path.abspath(args.nda)
     outdir = os.path.abspath(args.outdir)
@@ -93,19 +162,25 @@ def main(argv=None) -> int:
     )
     source_cycle_count = len(cycles)
     source_step_count = len(steps)
-    quantization = diagnose_capacity_quantization(nda.frame, cycles)
-    if args.cycle_range is not None:
-        start, end = args.cycle_range
-        selected_raw = {
-            cycle["cycle_raw"]
-            for cycle in cycles
-            if start <= cycle["cycle_display"] <= end
-        }
-        cycles = [cycle for cycle in cycles if cycle["cycle_raw"] in selected_raw]
-        steps = [step for step in steps if step["cycle_raw"] in selected_raw]
-        if not cycles:
-            raise ValueError("--cycle-range 范围内没有循环")
+    cycles, steps, drop_audit = drop_incomplete_last_cycle(cycles, steps)
+    if drop_audit["dropped_incomplete_last_cycle"]:
         segments = segment_currents(cycles, args.current_tolerance)
+    renumber = core.DEFAULT_RENUMBER_AFTER_RANGE and not args.keep_original_cycle_numbers
+    cycles, steps, range_audit = apply_cycle_range(
+        cycles, steps, args.cycle_range, renumber=renumber
+    )
+    if args.cycle_range is not None:
+        selected_raw = [int(cycle["cycle_raw"]) for cycle in cycles]
+        quant_frame = nda.frame.filter(pl.col("cycle_count").is_in(selected_raw))
+        segments = segment_currents(cycles, args.current_tolerance)
+    else:
+        dropped_raw = drop_audit["dropped_incomplete_last_cycle_raw"]
+        quant_frame = (
+            nda.frame.filter(pl.col("cycle_count") != int(dropped_raw))
+            if dropped_raw is not None
+            else nda.frame
+        )
+    quantization = diagnose_capacity_quantization(quant_frame, cycles)
     source_stem = os.path.splitext(os.path.basename(source))[0]
     default_stem = core.make_output_stem(source_stem, segments, mass_mg)
     stem = args.name or default_stem
@@ -152,6 +227,7 @@ def main(argv=None) -> int:
             "不完整圈占比 %.1f%% 超过 10%%（%d/%d）"
             % (100.0 * len(incomplete_cycles) / len(cycles), len(incomplete_cycles), len(cycles))
         )
+    ce_flag_audit = mark_ce_flags(cycles, core.CE_FLAG_THRESHOLD)
     cycles = insert_gap_nan(cycles)
     spec = core.make_plot_spec(
         cycles,
@@ -171,6 +247,8 @@ def main(argv=None) -> int:
             "require_charge_first": bool(args.require_charge_first),
             "capacity_series": args.capacity_series,
             "cycle_range": list(args.cycle_range) if args.cycle_range else None,
+            **range_audit,
+            **drop_audit,
             "source_cycle_count": source_cycle_count,
             "source_step_count": source_step_count,
             "plotted_cycle_count": len(cycles),
@@ -179,6 +257,7 @@ def main(argv=None) -> int:
             "high_ce_incomplete_count": high_ce_count,
             "incomplete_cycles": incomplete_cycles,
             "naming": naming_audit,
+            **ce_flag_audit,
             **quantization,
         },
         plot_charge=args.capacity_series == "both",
@@ -188,6 +267,24 @@ def main(argv=None) -> int:
     print("容量模式:", nda.capacity_mode)
     print("活性质量: %.6g mg (%s)" % (mass_mg, mass_source))
     print("输出主干:", stem)
+    if drop_audit["dropped_incomplete_last_cycle"]:
+        print(
+            "末圈剔除: 原始圈号 %s，%d -> %d 圈"
+            % (
+                drop_audit["dropped_incomplete_last_cycle_display"],
+                drop_audit["cycle_count_before_drop"],
+                drop_audit["cycle_count_after_drop"],
+            )
+        )
+    if args.cycle_range is not None:
+        print(
+            "圈号裁剪: 请求 %s，实际 %s，%s"
+            % (
+                range_audit["cycle_range_requested"],
+                range_audit["cycle_range_applied"],
+                "已从 0 重编号" if range_audit["cycle_renumber"] else "保留原始圈号",
+            )
+        )
     print("循环数:", len(cycles), "工步数:", len(steps), "记录数:", spec["audit"]["record_count"])
     print("电流密度分段:", ", ".join(segment["label"] for segment in segments))
     print("循环号来源:", nda.cycle_source, "工步号来源:", nda.step_source)
@@ -211,7 +308,7 @@ def main(argv=None) -> int:
     paths = render(spec, outdir, force=args.force, matlab_bin=matlab_bin)
     for path in paths:
         print("输出:", path)
-    return 0
+    return paths if return_paths else 0
 
 
 if __name__ == "__main__":

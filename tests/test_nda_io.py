@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from battery_cycle import _resolve_mass
+from cycle_metrics import build_cycle_tables
 from nda_io import load_nda
 
 FIXTURES_TEXT = os.environ.get("BATTERY_FIXTURES_DIR")
@@ -26,6 +27,15 @@ class NdaIoIntegrationTests(unittest.TestCase):
         self.assertEqual(_resolve_mass(None, {"active_mass_mg": 1.0}), (1.0, "nda_metadata"))
         with self.assertRaisesRegex(ValueError, "活性质量缺失"):
             _resolve_mass(None, {"active_mass_mg": 0.0})
+
+
+class SingleRecordNdaTests(unittest.TestCase):
+    def test_single_incomplete_record_has_clear_error(self):
+        fixture = Path(__file__).parent / "data" / "only_incomplete.nda"
+        data = load_nda(fixture)
+        self.assertEqual(data.frame.height, 1)
+        with self.assertRaisesRegex(ValueError, "NDA:OnlyIncompleteLastCycle"):
+            build_cycle_tables(data.frame, mass_mg=50.0)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ def _find_real_file(pattern: str):
 
 
 REAL_FILE = _find_real_file("2026.6.11/*2818576735.nda")
+FRAGMENT_FILE = _find_real_file("2026.6.11/*2818576734.nda")
 EXTREME_FILE = _find_real_file("20261020/*/*20261020-7-3A_*.nda")
 
 
@@ -51,6 +52,14 @@ class RealSingleRateRegressionTests(unittest.TestCase):
             plot_charge=False,
         )
         self.assertEqual(spec["audit"]["x_tick_step"], 500)
+
+
+@unittest.skipUnless(FRAGMENT_FILE is not None and FRAGMENT_FILE.is_file(), "BATTERY_REAL_DATA_DIR 未设置或缺少残片样本")
+class RealFragmentRegressionTests(unittest.TestCase):
+    def test_real_fragment_reports_fragment_error(self):
+        nda = load_nda(FRAGMENT_FILE)
+        with self.assertRaisesRegex(ValueError, "NDA:FragmentFile"):
+            build_cycle_tables(nda.frame, mass_mg=1.0)
 
 
 @unittest.skipUnless(EXTREME_FILE is not None and EXTREME_FILE.is_file(), "BATTERY_REAL_DATA_DIR 未设置或缺少压力样本")

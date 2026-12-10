@@ -206,6 +206,11 @@ def build_cycle_tables(
 
     complete_count = sum(cycle["complete"] for cycle in cycles)
     if complete_count == 0 and not allow_fragment:
+        if len(cycles) == 1 and cycles[0].get("records_count") == 1:
+            raise ValueError(
+                "NDA:OnlyIncompleteLastCycle: 文件只有一条记录且该圈不完整，无法出图；"
+                "请提供完整充放电数据"
+            )
         raise ValueError(
             "NDA:FragmentFile: 没有完整充放电圈，CE 全为 NaN；这可能是分段导出残片，"
             "请提供完整文件、按顺序合并，或显式传 --allow-fragment"
@@ -228,6 +233,104 @@ def build_cycle_tables(
 
     segments = _segment_currents(cycles, current_tolerance)
     return cycles, steps, segments
+
+
+def drop_incomplete_last_cycle(cycles: list[dict], steps: list[dict]):
+    """末圈完整则保留；不完整则整圈剔除，避免把截断容量画成衰减。"""
+    before = len(cycles)
+    dropped = None
+    if cycles and not cycles[-1].get("complete"):
+        if before == 1:
+            raise ValueError(
+                "NDA:OnlyIncompleteLastCycle: 文件只有一圈且不完整，剔除后为空，拒绝出图"
+            )
+        dropped = cycles[-1]
+        dropped_raw = int(dropped["cycle_raw"])
+        cycles = cycles[:-1]
+        steps = [step for step in steps if int(step["cycle_raw"]) != dropped_raw]
+    return cycles, steps, {
+        "dropped_incomplete_last_cycle": dropped is not None,
+        "cycle_count_before_drop": before,
+        "cycle_count_after_drop": len(cycles),
+        "dropped_incomplete_last_cycle_raw": dropped["cycle_raw"] if dropped else None,
+        "dropped_incomplete_last_cycle_display": dropped["cycle_display"] if dropped else None,
+        "dropped_incomplete_last_cycle_reason": dropped.get("incomplete_reason") if dropped else None,
+        "dropped_incomplete_last_cycle_q_charge_mAh": dropped.get("q_charge_mAh") if dropped else None,
+        "dropped_incomplete_last_cycle_q_discharge_mAh": dropped.get("q_discharge_mAh") if dropped else None,
+    }
+
+
+def apply_cycle_range(
+    cycles: list[dict],
+    steps: list[dict],
+    cycle_range: tuple[int, int] | None,
+    renumber: bool = True,
+):
+    """按原始 1-based 显示圈号裁剪，并可把裁剪起点重编号为 0。"""
+    if cycle_range is None:
+        return cycles, steps, {
+            "cycle_range_requested": None,
+            "cycle_range_applied": None,
+            "cycle_renumber": False,
+            "cycle_number_map": [],
+        }
+    start, end = cycle_range
+    if start < 1 or end < start:
+        raise ValueError("--cycle-range 必须满足 1 <= START <= END")
+    if not cycles:
+        raise ValueError("--cycle-range 无法应用于空循环表")
+    max_display = max(int(cycle["cycle_display"]) for cycle in cycles)
+    if start > max_display or end > max_display:
+        raise ValueError(
+            "--cycle-range 越界: 请求 %d:%d，文件最大圈号为 %d"
+            % (start, end, max_display)
+        )
+    selected = [
+        dict(cycle)
+        for cycle in cycles
+        if start <= int(cycle["cycle_display"]) <= end
+    ]
+    if not selected:
+        raise ValueError("--cycle-range 范围内没有循环")
+    selected_raw = {int(cycle["cycle_raw"]) for cycle in selected}
+    selected_steps = [
+        dict(step) for step in steps if int(step["cycle_raw"]) in selected_raw
+    ]
+    mapping = []
+    for cycle in selected:
+        original = int(cycle["cycle_display"])
+        if renumber:
+            cycle["cycle_display_original"] = original
+            cycle["cycle_display"] = original - start
+        mapping.append({"orig_cycle": original, "display_cycle": cycle["cycle_display"]})
+    applied = [mapping[0]["orig_cycle"], mapping[-1]["orig_cycle"]]
+    return selected, selected_steps, {
+        "cycle_range_requested": [start, end],
+        "cycle_range_applied": applied,
+        "cycle_renumber": bool(renumber),
+        "cycle_number_map": mapping,
+    }
+
+
+def mark_ce_flags(cycles: list[dict], threshold: float = 110.0) -> dict:
+    """标记 CE>阈值的圈；只改标记，不改变 CE 数值或断线规则。"""
+    flagged = []
+    maximum = None
+    for cycle in cycles:
+        value = cycle.get("ce_percent")
+        is_flagged = bool(value is not None and math.isfinite(value) and value > threshold)
+        cycle["ce_flagged"] = is_flagged
+        if is_flagged:
+            flagged.append(int(cycle["cycle_display"]))
+        if value is not None and math.isfinite(value):
+            maximum = float(value) if maximum is None else max(maximum, float(value))
+    limit = 1000
+    return {
+        "ce_above_110_count": len(flagged),
+        "ce_above_110_cycles": flagged[:limit],
+        "ce_above_110_cycles_truncated": len(flagged) > limit,
+        "ce_above_110_max": maximum,
+    }
 
 
 def diagnose_capacity_quantization(frame: pl.DataFrame, cycles: list[dict]) -> dict:
@@ -356,6 +459,7 @@ def insert_gap_nan(cycles: list[dict]) -> list[dict]:
                 gap["incomplete_reason"] = "gap"
                 gap["first_step_discharge"] = False
                 gap["incomplete_last"] = False
+                gap["ce_flagged"] = False
                 result.append(gap)
         result.append(cycle)
     return result

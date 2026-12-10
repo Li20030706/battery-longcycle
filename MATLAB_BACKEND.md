@@ -10,10 +10,10 @@
 
 ## 渲染契约
 
-- 输入：`battery_core.make_plot_spec()` 生成的 JSON 可序列化 spec。
+- 输入：`battery_core.make_plot_spec()` 生成的 JSON 可序列化 spec；不完整末圈已在渲染前剔除。
 - 页面：2972 × 1410 px（9.907 × 4.700 in），300 dpi。
 - 字体：Arial 22 pt；所有文字（含电流密度标注）统一 22 pt，为用户确认值。
-- 曲线：2 pt 实线 + 空心圆；Discharge 红 `#F5736E`，CE 蓝 `#5F73FF`；Charge 默认浅红空心圆，可 `--capacity-series discharge` 关闭。
+- 曲线：2 pt 实线 + 空心圆；Discharge 红 `#F5736E`，CE 蓝 `#5F73FF`；Charge 默认浅红空心圆，可 `--capacity-series discharge` 关闭。CE>110 的圈额外覆盖深红 `#C00000` 实心点，不改变蓝色曲线与断线规则。
 - 轴：2 pt 框、刻度向外、主/次刻度 7.2/2.88 pt、无图例；右轴整体蓝色。
 - 双轴：左 Specific capacity，0 起；右 Coulombic efficiency，0–120% 起；1/2/5 自适应刻度。X 轴强制整数圈号标签并禁用指数记法。
 - 电流密度：相邻排序倍率按相对差 ≤2% 单链聚类，代表值取组内中位数并格式化为 `%.3g`；完整聚类值优先坐标区内展示，放不下时使用顶部页边，仍保留 22 pt。顶部 fallback 文件将坐标区顶边下移 60 px，并写 `annotation_fallback=true` 与实际 `axes_aspect_ratio`；常规图保持 2.16:1。
@@ -22,7 +22,7 @@
 ## 自检
 
 1. 三条曲线点数等于 canonical cycle 行数。
-2. FIG 中三条 Tag 曲线存在，且没有 legend。
+2. FIG 中三条 Tag 曲线存在，且没有 legend；CE>110 标记点数与审计计数一致。
 3. 电流密度标注先做几何点碰撞筛选，再在导出 TIF 上将标注包围盒外膨胀 6 px 统计饱和红/蓝像素；>50 px 即判碰撞。另断言标注到最近彩色墨迹 ≥20 px、到坐标区顶脊 ≥20 px、到画布顶边 ≥40 px，不满足则换候选位置，连续失败明确报错。唯一倍率超过 6 个时自动换行；完整聚类列表在坐标区内放不下时，坐标区顶边下移 60 px 后使用顶部页边，仍保留 22 pt，并写 `annotation_fallback=true` 与实际宽高比。底部外部标注必须位于 xlabel 下方、间距 ≥20 px、距画布底部 ≥40 px；空间不足直接失败，不缩字号、不静默处理。
 4. TIF `imfinfo` 的 X/Y DPI 均为 300。
 5. TIF 像素尺寸等于 `round(page_in × 300)`。

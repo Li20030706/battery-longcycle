@@ -42,6 +42,7 @@ function result = battery_cycle_draw(spec, force)
     q_charge = nan(n, 1);
     q_discharge = nan(n, 1);
     ce = nan(n, 1);
+    ce_flagged = false(n, 1);
     for k = 1:n
         x(k) = double(cycles(k).cycle_display);
         if isfield(cycles(k), 'q_charge_specific_mAh_g') && ~isempty(cycles(k).q_charge_specific_mAh_g)
@@ -52,6 +53,9 @@ function result = battery_cycle_draw(spec, force)
         end
         if isfield(cycles(k), 'ce_percent') && ~isempty(cycles(k).ce_percent)
             ce(k) = double(cycles(k).ce_percent);
+        end
+        if isfield(cycles(k), 'ce_flagged') && ~isempty(cycles(k).ce_flagged)
+            ce_flagged(k) = logical(cycles(k).ce_flagged);
         end
     end
 
@@ -110,6 +114,7 @@ function result = battery_cycle_draw(spec, force)
     charge_rgb = hex_rgb(style.charge_color);
     discharge_rgb = hex_rgb(style.discharge_color);
     ce_rgb = hex_rgb(style.ce_color);
+    ce_flag_rgb = hex_rgb(style.ce_flag_color);
     yyaxis(ax, 'left');
     if plot_charge
         h_charge = plot(ax, x, q_charge, '-o', 'Color', charge_rgb, ...
@@ -129,6 +134,14 @@ function result = battery_cycle_draw(spec, force)
         'LineWidth', line_width, 'MarkerSize', 5.5, ...
         'MarkerFaceColor', 'none', 'MarkerEdgeColor', ce_rgb, ...
         'Clipping', 'on', 'Tag', 'coulombic_efficiency');
+    flag_index = find(ce_flagged & isfinite(ce));
+    h_ce_flag = [];
+    if ~isempty(flag_index)
+        h_ce_flag = plot(ax, x(flag_index), ce(flag_index), 'o', ...
+            'Color', ce_flag_rgb, 'MarkerFaceColor', ce_flag_rgb, ...
+            'MarkerEdgeColor', ce_flag_rgb, 'MarkerSize', 5.5, ...
+            'LineStyle', 'none', 'Clipping', 'on', 'Tag', 'ce_above_110');
+    end
 
     ax.XAxis.Limits = style.xlim;
     ax.XAxis.TickValues = style.x_major_ticks;
@@ -346,6 +359,11 @@ function result = battery_cycle_draw(spec, force)
             abs(h_ce.LineWidth - line_width) > 1e-9
         error('battery:LineWidth', '曲线线宽不符合 2 pt 约定');
     end
+    flag_point_count = numel(flag_index);
+    if ~isempty(h_ce_flag) && numel(h_ce_flag.XData) ~= flag_point_count
+        error('battery:CEFlagPointCount', 'CE>110 标记点数与审计不一致');
+    end
+    fprintf('CE_FLAGGED_POINTS=%d\n', flag_point_count);
 
     fig.PaperUnits = 'inches';
     fig.PaperPosition = [0 0 page_w page_h];
@@ -940,16 +958,21 @@ function [left_title, right_title, rightmost_ink] = check_ytitle_ink(path, ax_po
     [h, w] = size(ink);
     left = round(ax_pos(1) * w);
     right = round((ax_pos(1) + ax_pos(3)) * w);
-    left_roi = ink(:, 1:max(1, left-220));
-    left_rows = find(any(left_roi, 2));
-    left_cols = find(any(left_roi, 1));
-    if isempty(left_rows) || isempty(left_cols)
+    left_roi = ink(:, 1:max(1, left-20));
+    left_runs = merge_row_runs(split_runs(find(any(left_roi, 2))), 40);
+    if isempty(left_runs)
         error('battery:MissingYTitle', '未检到左轴标题墨迹');
     end
+    [~, left_index] = max(left_runs(:,2) - left_runs(:,1) + 1);
+    left_rows = left_runs(left_index,1):left_runs(left_index,2);
+    left_all_cols = find(any(left_roi(left_rows, :), 1));
+    left_blocks = split_column_blocks(left_all_cols, 10);
+    left_cols = left_blocks(1,1):left_blocks(1,2);
+    left_rows = find(any(left_roi(:, left_cols), 2));
     left_title = [left_cols(1) left_rows(1) left_cols(end) left_rows(end)];
     left_width = left_title(3) - left_title(1) + 1;
     left_height = left_title(4) - left_title(2) + 1;
-    if left_width < 50 || left_width > 140 || left_height < 900 || left_height > 1200 || ...
+    if left_width < 40 || left_width > 140 || left_height < 900 || left_height > 1200 || ...
             left_title(1) < 15 || left_title(3) > left-120
         error('battery:BadYTitle', '左轴标题包围盒异常: [%d %d %d %d]', ...
             left_title(1), left_title(2), left_title(3), left_title(4));
@@ -965,25 +988,42 @@ function [left_title, right_title, rightmost_ink] = check_ytitle_ink(path, ax_po
     color_distance = sum((double(image) - reshape(ce_rgb, 1, 1, 3)).^2, 3);
     blue_ink = (blue - red > 30) & (blue > 120) & ...
         (red < 220) & (color_distance < 140^2);
-    right_roi = blue_ink(:, min(w, right+210):w);
-    right_rows = find(any(right_roi, 2));
-    right_cols = find(any(right_roi, 1));
-    if isempty(right_rows) || isempty(right_cols)
+    right_roi = blue_ink(:, min(w, right+20):w);
+    offset = min(w, right+20) - 1;
+    right_runs = merge_row_runs(split_runs(find(any(right_roi, 2))), 40);
+    if isempty(right_runs)
         error('battery:MissingYTitle', '未检到右轴标题墨迹');
     end
-    offset = min(w, right+210) - 1;
-    right_title = [right_cols(1)+offset right_rows(1) ...
-                   right_cols(end)+offset right_rows(end)];
+    [~, right_index] = max(right_runs(:,2) - right_runs(:,1) + 1);
+    right_rows = right_runs(right_index,1):right_runs(right_index,2);
+    right_all_cols = find(any(right_roi(right_rows, :), 1));
+    right_blocks = split_column_blocks(right_all_cols, 10);
+    right_cols = right_blocks(end,1):right_blocks(end,2);
+    right_cols = right_cols + offset;
+    right_rows = find(any(right_roi(:, right_cols-offset), 2));
+    right_title = [right_cols(1) right_rows(1) right_cols(end) right_rows(end)];
     right_width = right_title(3) - right_title(1) + 1;
     right_height = right_title(4) - right_title(2) + 1;
     rightmost_ink = right_title(3);
-    if right_width < 50 || right_width > 130 || right_height < 800 || right_height > 1150 || ...
+    if right_width < 40 || right_width > 130 || right_height < 800 || right_height > 1150 || ...
             rightmost_ink > w-15
         error('battery:BadYTitle', '右轴标题包围盒异常: [%d %d %d %d]', ...
             right_title(1), right_title(2), right_title(3), right_title(4));
     end
     if any(any(blue_ink(:, w-9:w)))
         error('battery:YTitleClipped', '右轴标题墨迹触及画布右边缘');
+    end
+end
+
+function merged = merge_row_runs(runs, max_gap)
+%MERGE_ROW_RUNS 合并文字单词间的小空隙，保留刻度带之间的大间隔。
+    merged = [];
+    for k = 1:size(runs, 1)
+        if isempty(merged) || runs(k,1) - merged(end,2) - 1 > max_gap
+            merged(end+1,:) = runs(k,:); %#ok<AGROW>
+        else
+            merged(end,2) = runs(k,2);
+        end
     end
 end
 
