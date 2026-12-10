@@ -23,6 +23,7 @@ description: 读取 Neware .nda 长循环数据，计算比容量/库伦效率/�
 6. 不完整末圈：末圈完整则保留，不完整则整圈剔除；轴范围、倍率分段、统计量和 CSV 按剔除后集合重算。只有一圈且不完整时明确报错。
 7. 循环号：保留 raw cycle；未裁剪时显示统一为 1 基，裁剪后默认从 0 重编号；跳圈插 NaN 断线；raw 回退、重复成圈明确失败。先放后充默认允许并写入审计；严格要求时传 `--require-charge-first`。
 8. 电流密度：非 rest 工步 `median(|I_mA|)/1000/m_g`；多倍率按连续循环分段标注，识别不了则失败。
+9. CE>110 提醒：CE>110 的圈用深红 `#C00000` 实心点覆盖，曲线仍蓝、不断线；右轴遇到 CE>120 照常扩界，不截断。
 
 ## 工作流
 
@@ -70,6 +71,14 @@ $env:PYTHONPATH='<venv>\Lib\site-packages'
 ### Step 4 — 交付并询问用户
 
 交付 TIF、FIG、可复跑 `.m` 与 canonical 审计表。出图后必须询问用户是否满意，不能自行宣称最终验收通过。
+
+## 批量模式
+
+```bash
+python battery_cycle.py /path/to/ec --batch --outdir /path/to/figures --mass-mg 0.58
+```
+
+按「采集 ID + 样品描述前缀」分组，组内保留圈数最多者，同圈数取时间戳最新；单份失败跳过继续。输出目录镜像输入日期目录，并生成 `batch_summary.json` 与 `batch_summary.md`，列出每组保留文件、理由、重复跳过和失败原因。
 
 ## 输出命名
 

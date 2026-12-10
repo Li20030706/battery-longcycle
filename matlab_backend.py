@@ -80,6 +80,7 @@ def _stage_audit_files(spec: dict, staging: str) -> list[str]:
             "q_charge_specific_mAh_g",
             "q_discharge_specific_mAh_g",
             "ce_percent",
+            "ce_flagged",
             "current_mA",
             "current_density_A_g",
             "records_count",
@@ -204,6 +205,8 @@ def render(spec: dict, outdir: str, force: bool = False, matlab_bin: str = "matl
                 spec["audit"]["bottom_band_ink_pixels"] = int(line.split("=", 1)[1])
             elif line.startswith("XLABEL_TEXT_BLOCK_COUNT="):
                 spec["audit"]["xlabel_text_block_count"] = int(line.split("=", 1)[1])
+            elif line.startswith("CE_FLAGGED_POINTS="):
+                spec["audit"]["ce_flagged_points_rendered"] = int(line.split("=", 1)[1])
             elif line.startswith("CURRENT_CLUSTER_COUNT="):
                 spec["audit"]["current_cluster_count"] = int(line.split("=", 1)[1])
             elif line.startswith("CURRENT_CLUSTER_VALUES="):

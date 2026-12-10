@@ -22,6 +22,7 @@ from cycle_metrics import (
     diagnose_capacity_quantization,
     drop_incomplete_last_cycle,
     insert_gap_nan,
+    mark_ce_flags,
     segment_currents,
 )
 from nda_io import load_nda
@@ -54,6 +55,7 @@ def _parse_cycle_range(text: str) -> tuple[int, int]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Neware .nda 长循环双轴图（MATLAB headless）")
     parser.add_argument("nda", help="输入 .nda 文件；配合 --batch 时传目录")
+    parser.add_argument("--batch", action="store_true", help="批量处理目录下全部 .nda，单份失败跳过并汇总")
     parser.add_argument("--backend", choices=("matlab", "origin"), default="matlab")
     parser.add_argument("--outdir", default=os.path.dirname(os.path.abspath(__file__)))
     parser.add_argument("--name", default=None, help="显式覆盖默认输出主干（原名-电流密度-活性质量）")
@@ -93,6 +95,59 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--force", action="store_true", help="允许覆盖已有输出")
     args = parser.parse_args(argv)
+
+    if args.batch:
+        if args.name:
+            raise ValueError("--batch 不支持 --name；默认文件名已包含样品与倍率信息")
+        from batch_mode import run_batch
+
+        def process_one(source_path, output_dir):
+            single_argv = [
+                source_path,
+                "--outdir",
+                output_dir,
+                "--backend",
+                args.backend,
+                "--capacity-series",
+                args.capacity_series,
+                "--current-tolerance",
+                str(args.current_tolerance),
+            ]
+            if args.mass_mg is not None:
+                single_argv.extend(["--mass-mg", str(args.mass_mg)])
+            if args.matlab_bin:
+                single_argv.extend(["--matlab-bin", args.matlab_bin])
+            if args.cycle_range is not None:
+                single_argv.extend(["--cycle-range", "%d:%d" % args.cycle_range])
+            if args.keep_original_cycle_numbers:
+                single_argv.append("--keep-original-cycle-numbers")
+            if args.require_charge_first:
+                single_argv.append("--require-charge-first")
+            if args.allow_fragment:
+                single_argv.append("--allow-fragment")
+            if args.force:
+                single_argv.append("--force")
+            return main(single_argv)
+
+        summary = run_batch(
+            args.nda,
+            args.outdir,
+            process_one,
+            mass_mg=args.mass_mg,
+        )
+        print(
+            "批量汇总: 总文件 %d，分组 %d，成功 %d，重复跳过 %d，失败 %d"
+            % (
+                summary["total_files"],
+                summary["group_count"],
+                summary["render_success"],
+                summary["duplicate_skipped"],
+                summary["failed_total"],
+            )
+        )
+        print("汇总文件:", os.path.join(os.path.abspath(args.outdir), "batch_summary.json"))
+        print("汇总文件:", os.path.join(os.path.abspath(args.outdir), "batch_summary.md"))
+        return 0
 
     source = os.path.abspath(args.nda)
     outdir = os.path.abspath(args.outdir)
@@ -172,6 +227,7 @@ def main(argv=None) -> int:
             "不完整圈占比 %.1f%% 超过 10%%（%d/%d）"
             % (100.0 * len(incomplete_cycles) / len(cycles), len(incomplete_cycles), len(cycles))
         )
+    ce_flag_audit = mark_ce_flags(cycles, core.CE_FLAG_THRESHOLD)
     cycles = insert_gap_nan(cycles)
     spec = core.make_plot_spec(
         cycles,
@@ -201,6 +257,7 @@ def main(argv=None) -> int:
             "high_ce_incomplete_count": high_ce_count,
             "incomplete_cycles": incomplete_cycles,
             "naming": naming_audit,
+            **ce_flag_audit,
             **quantization,
         },
         plot_charge=args.capacity_series == "both",

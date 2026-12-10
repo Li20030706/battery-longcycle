@@ -22,6 +22,8 @@ MINOR_TICK_PT = 2.88
 LEFT_TICK_STEP = 200.0
 RIGHT_TICK_STEP = 20.0
 RIGHT_AXIS_MIN = 120.0
+CE_FLAG_THRESHOLD = 110.0
+CE_FLAG_COLOR = "C00000"
 CHARGE_COLOR = "FFB4B0"
 DISCHARGE_COLOR = "F5736E"
 CE_COLOR = "5F73FF"
@@ -244,6 +246,8 @@ def make_plot_spec(
             "charge_color": CHARGE_COLOR,
             "discharge_color": DISCHARGE_COLOR,
             "ce_color": CE_COLOR,
+            "ce_flag_color": CE_FLAG_COLOR,
+            "ce_flag_threshold": CE_FLAG_THRESHOLD,
             "plot_charge": bool(plot_charge),
         },
         "audit": {

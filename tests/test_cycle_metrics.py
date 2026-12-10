@@ -21,6 +21,7 @@ from cycle_metrics import (
     diagnose_capacity_quantization,
     drop_incomplete_last_cycle,
     insert_gap_nan,
+    mark_ce_flags,
     segment_currents,
 )
 
@@ -368,6 +369,44 @@ class CycleMetricsTests(unittest.TestCase):
         cycles[0]["complete"] = False
         with self.assertRaisesRegex(ValueError, "OnlyIncompleteLastCycle"):
             drop_incomplete_last_cycle(cycles, steps)
+
+    def test_ce_flag_boundary_110_is_clean_110_1_is_flagged(self):
+        cycles = [
+            {"cycle_display": 0, "ce_percent": 110.0},
+            {"cycle_display": 1, "ce_percent": 110.1},
+            {"cycle_display": 2, "ce_percent": math.nan},
+            {"cycle_display": 3, "ce_percent": 200.0},
+        ]
+        audit = mark_ce_flags(cycles)
+        self.assertEqual([cycle["ce_flagged"] for cycle in cycles], [False, True, False, True])
+        self.assertEqual(audit["ce_above_110_count"], 2)
+        self.assertEqual(audit["ce_above_110_cycles"], [1, 3])
+        self.assertEqual(audit["ce_above_110_max"], 200.0)
+
+    def test_ce_above_120_expands_axis_without_truncation(self):
+        cycles = [
+            {"cycle_raw": 1, "cycle_display": 0, "q_charge_specific_mAh_g": 100.0,
+             "q_discharge_specific_mAh_g": 99.0, "ce_percent": 110.1, "records_count": 2,
+             "step_count": 2, "complete": True},
+            {"cycle_raw": 2, "cycle_display": 1, "q_charge_specific_mAh_g": 100.0,
+             "q_discharge_specific_mAh_g": 99.0, "ce_percent": 200.0, "records_count": 2,
+             "step_count": 2, "complete": True},
+        ]
+        mark_ce_flags(cycles)
+        spec = make_plot_spec(
+            cycles,
+            [],
+            [{"label": "1 A g⁻¹", "current_density_A_g": 1.0, "start_cycle": 0, "end_cycle": 1}],
+            stem="ce",
+            source_file="ce.nda",
+            mass_mg=1.0,
+            mass_source="cli",
+            nda_version=29,
+            capacity_mode="separate_accumulators",
+            plot_charge=False,
+        )
+        self.assertEqual(spec["style"]["right_ylim"], [0.0, 200.0])
+        self.assertEqual(spec["cycles"][1]["ce_percent"], 200.0)
 
     def test_output_stem_single_rate(self):
         stem = make_output_stem(

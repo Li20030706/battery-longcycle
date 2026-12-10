@@ -304,6 +304,27 @@ def apply_cycle_range(
     }
 
 
+def mark_ce_flags(cycles: list[dict], threshold: float = 110.0) -> dict:
+    """标记 CE>阈值的圈；只改标记，不改变 CE 数值或断线规则。"""
+    flagged = []
+    maximum = None
+    for cycle in cycles:
+        value = cycle.get("ce_percent")
+        is_flagged = bool(value is not None and math.isfinite(value) and value > threshold)
+        cycle["ce_flagged"] = is_flagged
+        if is_flagged:
+            flagged.append(int(cycle["cycle_display"]))
+        if value is not None and math.isfinite(value):
+            maximum = float(value) if maximum is None else max(maximum, float(value))
+    limit = 1000
+    return {
+        "ce_above_110_count": len(flagged),
+        "ce_above_110_cycles": flagged[:limit],
+        "ce_above_110_cycles_truncated": len(flagged) > limit,
+        "ce_above_110_max": maximum,
+    }
+
+
 def diagnose_capacity_quantization(frame: pl.DataFrame, cycles: list[dict]) -> dict:
     """估计记录精度；仅诊断，不修改容量或判定规则。
 
@@ -430,6 +451,7 @@ def insert_gap_nan(cycles: list[dict]) -> list[dict]:
                 gap["incomplete_reason"] = "gap"
                 gap["first_step_discharge"] = False
                 gap["incomplete_last"] = False
+                gap["ce_flagged"] = False
                 result.append(gap)
         result.append(cycle)
     return result
