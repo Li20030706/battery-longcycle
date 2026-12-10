@@ -52,7 +52,7 @@ def _parse_cycle_range(text: str) -> tuple[int, int]:
     return start, end
 
 
-def main(argv=None) -> int:
+def main(argv=None, return_paths: bool = False):
     parser = argparse.ArgumentParser(description="Neware .nda 长循环双轴图（MATLAB headless）")
     parser.add_argument("nda", help="输入 .nda 文件；配合 --batch 时传目录")
     parser.add_argument("--batch", action="store_true", help="批量处理目录下全部 .nda，单份失败跳过并汇总")
@@ -127,7 +127,7 @@ def main(argv=None) -> int:
                 single_argv.append("--allow-fragment")
             if args.force:
                 single_argv.append("--force")
-            return main(single_argv)
+            return main(single_argv, return_paths=True)
 
         summary = run_batch(
             args.nda,
@@ -308,7 +308,7 @@ def main(argv=None) -> int:
     paths = render(spec, outdir, force=args.force, matlab_bin=matlab_bin)
     for path in paths:
         print("输出:", path)
-    return 0
+    return paths if return_paths else 0
 
 
 if __name__ == "__main__":

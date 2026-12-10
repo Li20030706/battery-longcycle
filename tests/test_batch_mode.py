@@ -5,7 +5,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import battery_core as core
+from battery_cycle import main
 from batch_mode import choose_backup, parse_backup_name, run_batch
 
 
@@ -80,6 +83,49 @@ class BackupSelectionTests(unittest.TestCase):
             self.assertTrue((output / "batch_summary.md").is_file())
             saved = json.loads((output / "batch_summary.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["render_success"], 1)
+
+
+class BatchCliIntegrationTests(unittest.TestCase):
+    def test_main_batch_summary_records_existing_output_paths(self):
+        fixture = Path(__file__).parent / "data" / "valid_two_cycle.nda"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "input"
+            output = Path(tmp) / "output"
+            (root / "date1").mkdir(parents=True)
+            source = root / "date1" / "Cell-240125-1-1-1234567890_20260101000000.nda"
+            source.write_bytes(fixture.read_bytes())
+
+            def fake_render(spec, outdir, force=False, matlab_bin=None):
+                paths = core.output_paths(spec, outdir, "matlab")
+                for path in paths:
+                    target = Path(path)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(b"synthetic")
+                return paths
+
+            with mock.patch("matlab_backend.render", side_effect=fake_render):
+                result = main(
+                    [
+                        str(root),
+                        "--batch",
+                        "--outdir",
+                        str(output),
+                        "--mass-mg",
+                        "50",
+                        "--matlab-bin",
+                        "unused-matlab",
+                        "--force",
+                    ]
+                )
+            self.assertEqual(result, 0)
+            summary = json.loads((output / "batch_summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["render_success"], 1)
+            outputs = summary["groups"][0]["kept"]["outputs"]
+            self.assertIsInstance(outputs, list)
+            self.assertGreaterEqual(len(outputs), 5)
+            self.assertTrue(all(Path(path).is_file() for path in outputs))
+            self.assertTrue(any(path.endswith(".tif") for path in outputs))
+            self.assertTrue(any(path.endswith(".fig") for path in outputs))
 
 
 if __name__ == "__main__":

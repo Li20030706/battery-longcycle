@@ -130,6 +130,8 @@ def run_batch(
             mirror_out = output_root / relative.parent
             try:
                 outputs = processor(winner["path"], str(mirror_out))
+                if outputs is None or outputs == 0:
+                    raise ValueError("单文件处理未返回真实产物路径")
                 winner["render_status"] = "ok"
                 winner["outputs"] = outputs
                 render_success += 1
