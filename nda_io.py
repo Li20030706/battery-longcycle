@@ -152,6 +152,7 @@ def load_nda(path: str | Path) -> NdaData:
     audit_warnings: list[str] = []
     with path.open("rb") as handle:
         mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+        frame = None
         try:
             _validate_layout(mm, version, path)
             with warnings.catch_warnings():
@@ -159,7 +160,15 @@ def load_nda(path: str | Path) -> NdaData:
                 with _safe_nda_datetime():
                     frame = nda_module._read_nda(mm)
         finally:
-            mm.close()
+            if frame is None:
+                mm.close()
+            else:
+                try:
+                    mm.close()
+                except BufferError:
+                    # 单记录等零拷贝路径仍持有 mmap；复制后再关闭，避免泄露或掩盖业务错误。
+                    frame = pl.from_dicts(frame.to_dicts(), schema=frame.schema)
+                    mm.close()
 
     missing = REQUIRED_COLUMNS - set(frame.columns)
     if missing:

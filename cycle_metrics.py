@@ -206,6 +206,11 @@ def build_cycle_tables(
 
     complete_count = sum(cycle["complete"] for cycle in cycles)
     if complete_count == 0 and not allow_fragment:
+        if len(cycles) == 1 and cycles[0].get("records_count") == 1:
+            raise ValueError(
+                "NDA:OnlyIncompleteLastCycle: 文件只有一条记录且该圈不完整，无法出图；"
+                "请提供完整充放电数据"
+            )
         raise ValueError(
             "NDA:FragmentFile: 没有完整充放电圈，CE 全为 NaN；这可能是分段导出残片，"
             "请提供完整文件、按顺序合并，或显式传 --allow-fragment"
