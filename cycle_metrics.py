@@ -249,6 +249,9 @@ def drop_incomplete_last_cycle(cycles: list[dict], steps: list[dict]):
         "cycle_count_after_drop": len(cycles),
         "dropped_incomplete_last_cycle_raw": dropped["cycle_raw"] if dropped else None,
         "dropped_incomplete_last_cycle_display": dropped["cycle_display"] if dropped else None,
+        "dropped_incomplete_last_cycle_reason": dropped.get("incomplete_reason") if dropped else None,
+        "dropped_incomplete_last_cycle_q_charge_mAh": dropped.get("q_charge_mAh") if dropped else None,
+        "dropped_incomplete_last_cycle_q_discharge_mAh": dropped.get("q_discharge_mAh") if dropped else None,
     }
 
 

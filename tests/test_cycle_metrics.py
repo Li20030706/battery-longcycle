@@ -336,17 +336,25 @@ class CycleMetricsTests(unittest.TestCase):
         self.assertFalse(audit["dropped_incomplete_last_cycle"])
         self.assertEqual(audit["cycle_count_before_drop"], 10)
         self.assertEqual(audit["cycle_count_after_drop"], 10)
+        self.assertIsNone(audit["dropped_incomplete_last_cycle_reason"])
+        self.assertIsNone(audit["dropped_incomplete_last_cycle_q_charge_mAh"])
+        self.assertIsNone(audit["dropped_incomplete_last_cycle_q_discharge_mAh"])
 
     def test_incomplete_last_cycle_is_dropped_and_axes_recomputed(self):
         cycles, steps = sample_cycles()
         cycles[-1]["complete"] = False
         cycles[-1]["incomplete_reason"] = "missing_reverse_step"
+        cycles[-1]["q_charge_mAh"] = 40.0
+        cycles[-1]["q_discharge_mAh"] = 100.0
         cycles[-1]["q_discharge_specific_mAh_g"] = math.nan
         kept, kept_steps, audit = drop_incomplete_last_cycle(cycles, steps)
         self.assertEqual(len(kept), 9)
         self.assertEqual(len(kept_steps), 9)
         self.assertTrue(audit["dropped_incomplete_last_cycle"])
         self.assertEqual(audit["dropped_incomplete_last_cycle_raw"], 10)
+        self.assertEqual(audit["dropped_incomplete_last_cycle_reason"], "missing_reverse_step")
+        self.assertEqual(audit["dropped_incomplete_last_cycle_q_charge_mAh"], 40.0)
+        self.assertEqual(audit["dropped_incomplete_last_cycle_q_discharge_mAh"], 100.0)
         spec = make_plot_spec(
             kept,
             kept_steps,
@@ -361,6 +369,19 @@ class CycleMetricsTests(unittest.TestCase):
         )
         self.assertEqual(spec["style"]["xlim"], [0.0, 9.0])
         self.assertEqual(spec["audit"]["cycle_count"], 9)
+
+    def test_dropped_last_cycle_records_all_reason_types(self):
+        for reason in ("zero_charge", "charge_below_half_discharge", "missing_reverse_step"):
+            with self.subTest(reason=reason):
+                cycles, steps = sample_cycles()
+                cycles[-1]["complete"] = False
+                cycles[-1]["incomplete_reason"] = reason
+                cycles[-1]["q_charge_mAh"] = 1.25
+                cycles[-1]["q_discharge_mAh"] = 2.5
+                _, _, audit = drop_incomplete_last_cycle(cycles, steps)
+                self.assertEqual(audit["dropped_incomplete_last_cycle_reason"], reason)
+                self.assertEqual(audit["dropped_incomplete_last_cycle_q_charge_mAh"], 1.25)
+                self.assertEqual(audit["dropped_incomplete_last_cycle_q_discharge_mAh"], 2.5)
 
     def test_only_incomplete_cycle_errors_instead_of_empty_plot(self):
         cycles, steps = sample_cycles()
