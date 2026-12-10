@@ -230,6 +230,80 @@ def build_cycle_tables(
     return cycles, steps, segments
 
 
+def drop_incomplete_last_cycle(cycles: list[dict], steps: list[dict]):
+    """末圈完整则保留；不完整则整圈剔除，避免把截断容量画成衰减。"""
+    before = len(cycles)
+    dropped = None
+    if cycles and not cycles[-1].get("complete"):
+        if before == 1:
+            raise ValueError(
+                "NDA:OnlyIncompleteLastCycle: 文件只有一圈且不完整，剔除后为空，拒绝出图"
+            )
+        dropped = cycles[-1]
+        dropped_raw = int(dropped["cycle_raw"])
+        cycles = cycles[:-1]
+        steps = [step for step in steps if int(step["cycle_raw"]) != dropped_raw]
+    return cycles, steps, {
+        "dropped_incomplete_last_cycle": dropped is not None,
+        "cycle_count_before_drop": before,
+        "cycle_count_after_drop": len(cycles),
+        "dropped_incomplete_last_cycle_raw": dropped["cycle_raw"] if dropped else None,
+        "dropped_incomplete_last_cycle_display": dropped["cycle_display"] if dropped else None,
+    }
+
+
+def apply_cycle_range(
+    cycles: list[dict],
+    steps: list[dict],
+    cycle_range: tuple[int, int] | None,
+    renumber: bool = True,
+):
+    """按原始 1-based 显示圈号裁剪，并可把裁剪起点重编号为 0。"""
+    if cycle_range is None:
+        return cycles, steps, {
+            "cycle_range_requested": None,
+            "cycle_range_applied": None,
+            "cycle_renumber": False,
+            "cycle_number_map": [],
+        }
+    start, end = cycle_range
+    if start < 1 or end < start:
+        raise ValueError("--cycle-range 必须满足 1 <= START <= END")
+    if not cycles:
+        raise ValueError("--cycle-range 无法应用于空循环表")
+    max_display = max(int(cycle["cycle_display"]) for cycle in cycles)
+    if start > max_display or end > max_display:
+        raise ValueError(
+            "--cycle-range 越界: 请求 %d:%d，文件最大圈号为 %d"
+            % (start, end, max_display)
+        )
+    selected = [
+        dict(cycle)
+        for cycle in cycles
+        if start <= int(cycle["cycle_display"]) <= end
+    ]
+    if not selected:
+        raise ValueError("--cycle-range 范围内没有循环")
+    selected_raw = {int(cycle["cycle_raw"]) for cycle in selected}
+    selected_steps = [
+        dict(step) for step in steps if int(step["cycle_raw"]) in selected_raw
+    ]
+    mapping = []
+    for cycle in selected:
+        original = int(cycle["cycle_display"])
+        if renumber:
+            cycle["cycle_display_original"] = original
+            cycle["cycle_display"] = original - start
+        mapping.append({"orig_cycle": original, "display_cycle": cycle["cycle_display"]})
+    applied = [mapping[0]["orig_cycle"], mapping[-1]["orig_cycle"]]
+    return selected, selected_steps, {
+        "cycle_range_requested": [start, end],
+        "cycle_range_applied": applied,
+        "cycle_renumber": bool(renumber),
+        "cycle_number_map": mapping,
+    }
+
+
 def diagnose_capacity_quantization(frame: pl.DataFrame, cycles: list[dict]) -> dict:
     """估计记录精度；仅诊断，不修改容量或判定规则。
 

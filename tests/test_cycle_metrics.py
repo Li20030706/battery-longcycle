@@ -8,13 +8,21 @@ import polars as pl
 
 from battery_core import (
     CURRENT_FONT_SIZE,
+    DEFAULT_RENUMBER_AFTER_RANGE,
     auto_tick_step,
     auto_x_tick_step,
     make_output_stem,
     make_plot_spec,
     nice_ceiling,
 )
-from cycle_metrics import build_cycle_tables, diagnose_capacity_quantization, insert_gap_nan
+from cycle_metrics import (
+    apply_cycle_range,
+    build_cycle_tables,
+    diagnose_capacity_quantization,
+    drop_incomplete_last_cycle,
+    insert_gap_nan,
+    segment_currents,
+)
 
 
 def frame(rows):
@@ -32,6 +40,28 @@ def frame(rows):
         },
         orient="row",
     )
+
+
+def sample_cycles():
+    cycles = []
+    steps = []
+    for number in range(1, 11):
+        capacity = 300.0 if number == 1 else 240.0 if number == 6 else 100.0
+        cycles.append(
+            {
+                "cycle_raw": number,
+                "cycle_display": number,
+                "q_charge_specific_mAh_g": capacity,
+                "q_discharge_specific_mAh_g": capacity * 0.99,
+                "ce_percent": 99.0,
+                "current_density_A_g": 1.0,
+                "records_count": 2,
+                "step_count": 2,
+                "complete": True,
+            }
+        )
+        steps.append({"cycle_raw": number, "step_count": 2})
+    return cycles, steps
 
 
 class CycleMetricsTests(unittest.TestCase):
@@ -235,6 +265,109 @@ class CycleMetricsTests(unittest.TestCase):
         diagnostic = diagnose_capacity_quantization(frame(rows), cycles)
         self.assertAlmostEqual(diagnostic["capacity_quantization_step_mAh"], 0.01)
         self.assertFalse(diagnostic["capacity_at_quantization_floor"])
+
+    def test_cycle_range_renumbers_from_zero_and_keeps_mapping(self):
+        cycles, steps = sample_cycles()
+        selected, selected_steps, audit = apply_cycle_range(cycles, steps, (6, 10))
+        self.assertEqual([cycle["cycle_display"] for cycle in selected], [0, 1, 2, 3, 4])
+        self.assertEqual([cycle["cycle_display_original"] for cycle in selected], [6, 7, 8, 9, 10])
+        self.assertEqual(audit["cycle_range_requested"], [6, 10])
+        self.assertEqual(audit["cycle_range_applied"], [6, 10])
+        self.assertTrue(audit["cycle_renumber"])
+        self.assertEqual(audit["cycle_number_map"][0], {"orig_cycle": 6, "display_cycle": 0})
+        self.assertEqual(audit["cycle_number_map"][-1], {"orig_cycle": 10, "display_cycle": 4})
+        self.assertEqual(len(selected_steps), 5)
+
+    def test_cycle_range_can_keep_original_numbers(self):
+        cycles, steps = sample_cycles()
+        selected, _, audit = apply_cycle_range(cycles, steps, (6, 10), renumber=False)
+        self.assertEqual([cycle["cycle_display"] for cycle in selected], [6, 7, 8, 9, 10])
+        self.assertFalse(audit["cycle_renumber"])
+        self.assertEqual(audit["cycle_number_map"][0], {"orig_cycle": 6, "display_cycle": 6})
+
+    def test_cycle_range_recomputes_axes(self):
+        cycles, steps = sample_cycles()
+        full_spec = make_plot_spec(
+            cycles,
+            steps,
+            segment_currents(cycles, 0.05),
+            stem="full",
+            source_file="full.nda",
+            mass_mg=1.0,
+            mass_source="cli",
+            nda_version=29,
+            capacity_mode="separate_accumulators",
+            plot_charge=False,
+        )
+        selected, selected_steps, _ = apply_cycle_range(cycles, steps, (6, 10))
+        crop_spec = make_plot_spec(
+            selected,
+            selected_steps,
+            segment_currents(selected, 0.05),
+            stem="crop",
+            source_file="full.nda",
+            mass_mg=1.0,
+            mass_source="cli",
+            nda_version=29,
+            capacity_mode="separate_accumulators",
+            plot_charge=False,
+        )
+        self.assertEqual(full_spec["style"]["left_ylim"], [0.0, 300.0])
+        self.assertEqual(crop_spec["style"]["left_ylim"], [0.0, 250.0])
+        self.assertEqual(full_spec["style"]["xlim"], [0.0, 10.0])
+        self.assertEqual(crop_spec["style"]["xlim"], [0.0, 4.0])
+
+    def test_cycle_range_out_of_bounds_is_rejected(self):
+        cycles, steps = sample_cycles()
+        with self.assertRaisesRegex(ValueError, "越界"):
+            apply_cycle_range(cycles, steps, (11, 12))
+        with self.assertRaisesRegex(ValueError, "越界"):
+            apply_cycle_range(cycles, steps, (1, 11))
+
+    def test_default_cycle_range_renumber_is_enabled(self):
+        self.assertTrue(DEFAULT_RENUMBER_AFTER_RANGE)
+
+    def test_complete_last_cycle_is_kept(self):
+        cycles, steps = sample_cycles()
+        kept, kept_steps, audit = drop_incomplete_last_cycle(cycles, steps)
+        self.assertEqual(len(kept), 10)
+        self.assertEqual(len(kept_steps), 10)
+        self.assertFalse(audit["dropped_incomplete_last_cycle"])
+        self.assertEqual(audit["cycle_count_before_drop"], 10)
+        self.assertEqual(audit["cycle_count_after_drop"], 10)
+
+    def test_incomplete_last_cycle_is_dropped_and_axes_recomputed(self):
+        cycles, steps = sample_cycles()
+        cycles[-1]["complete"] = False
+        cycles[-1]["incomplete_reason"] = "missing_reverse_step"
+        cycles[-1]["q_discharge_specific_mAh_g"] = math.nan
+        kept, kept_steps, audit = drop_incomplete_last_cycle(cycles, steps)
+        self.assertEqual(len(kept), 9)
+        self.assertEqual(len(kept_steps), 9)
+        self.assertTrue(audit["dropped_incomplete_last_cycle"])
+        self.assertEqual(audit["dropped_incomplete_last_cycle_raw"], 10)
+        spec = make_plot_spec(
+            kept,
+            kept_steps,
+            segment_currents(kept, 0.05),
+            stem="dropped",
+            source_file="dropped.nda",
+            mass_mg=1.0,
+            mass_source="cli",
+            nda_version=29,
+            capacity_mode="separate_accumulators",
+            plot_charge=False,
+        )
+        self.assertEqual(spec["style"]["xlim"], [0.0, 9.0])
+        self.assertEqual(spec["audit"]["cycle_count"], 9)
+
+    def test_only_incomplete_cycle_errors_instead_of_empty_plot(self):
+        cycles, steps = sample_cycles()
+        cycles = cycles[:1]
+        steps = steps[:1]
+        cycles[0]["complete"] = False
+        with self.assertRaisesRegex(ValueError, "OnlyIncompleteLastCycle"):
+            drop_incomplete_last_cycle(cycles, steps)
 
     def test_output_stem_single_rate(self):
         stem = make_output_stem(

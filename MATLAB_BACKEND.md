@@ -10,7 +10,7 @@
 
 ## 渲染契约
 
-- 输入：`battery_core.make_plot_spec()` 生成的 JSON 可序列化 spec。
+- 输入：`battery_core.make_plot_spec()` 生成的 JSON 可序列化 spec；不完整末圈已在渲染前剔除。
 - 页面：2972 × 1410 px（9.907 × 4.700 in），300 dpi。
 - 字体：Arial 22 pt；所有文字（含电流密度标注）统一 22 pt，为用户确认值。
 - 曲线：2 pt 实线 + 空心圆；Discharge 红 `#F5736E`，CE 蓝 `#5F73FF`；Charge 默认浅红空心圆，可 `--capacity-series discharge` 关闭。

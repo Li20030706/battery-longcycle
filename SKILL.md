@@ -15,13 +15,14 @@ description: 读取 Neware .nda 长循环数据，计算比容量/库伦效率/�
 
 ## 固定科学口径
 
-1. 活性质量：显式 `--mass-mg` > NDA metadata 的正 `active_mass_mg` > 报错停止。
+1. 活性质量：显式 `--mass-mg` > NDA metadata 的正 `active_mass_mg` > 报错停止；内嵌质量为 0 按缺失处理。
 2. 容量：每个工步取最后有效累积值；同圈同方向工步的端点值再求和。禁止把工步内逐行累积量求和。
 3. 比容量：充/放电容量均除以同一活性质量，`mAh / g`。
 4. 库伦效率：`CE = 100 × Q_discharge / Q_charge`；首圈照算；100%–200% 保留；`CE = 200%` 边界仍算完整。
 5. 充电不完整：`Q_charge <= 0`（`zero_charge`）或 `Q_charge < 0.5 × Q_discharge`（`charge_below_half_discharge`，即严格 `CE > 200%`）时，CE 记 NaN 并断线，放电比容量照常保留。理由：CE>200% 物理上只能说明充电工步被截断，不是真实库伦效率。逐圈原因写入审计；不完整圈超过总圈数 10% 时只告警、不阻断。
-6. 循环号：保留 raw cycle；显示统一为 1 基；跳圈插 NaN 断线；raw 回退、重复成圈明确失败。先放后充默认允许并写入审计；严格要求时传 `--require-charge-first`。
-7. 电流密度：非 rest 工步 `median(|I_mA|)/1000/m_g`；多倍率按连续循环分段标注，识别不了则失败。
+6. 不完整末圈：末圈完整则保留，不完整则整圈剔除；轴范围、倍率分段、统计量和 CSV 按剔除后集合重算。只有一圈且不完整时明确报错。
+7. 循环号：保留 raw cycle；未裁剪时显示统一为 1 基，裁剪后默认从 0 重编号；跳圈插 NaN 断线；raw 回退、重复成圈明确失败。先放后充默认允许并写入审计；严格要求时传 `--require-charge-first`。
+8. 电流密度：非 rest 工步 `median(|I_mA|)/1000/m_g`；多倍率按连续循环分段标注，识别不了则失败。
 
 ## 工作流
 
@@ -40,7 +41,7 @@ $env:PYTHONPATH='<venv>\Lib\site-packages'
 ### Step 1 — 解析与规范化
 
 - `nda_io.py` 锁定 `fastnda==1.3.1`，调用底层 `fastnda.nda.read_nda()` 保留独立充/放电累积量。
-- `cycle_metrics.py` 生成工步表与循环表；所有异常在写图前失败。
+- `cycle_metrics.py` 生成工步表与循环表；不完整末圈在绘图前剔除并记录审计；所有异常在写图前失败。
 
 ### Step 2 — MATLAB headless 渲染
 
@@ -50,7 +51,7 @@ $env:PYTHONPATH='<venv>\Lib\site-packages'
 - 左轴 `Specific capacity (mAh g⁻¹)`，0 起；右轴 `Coulombic efficiency (%)`，0–120 起、超出自动扩界；X 轴 `Cycle number` 按实际圈数取整。刻度用 1/2/5 自适应，主刻度区间尽量 4–6；X 轴强制整数圈号标签并禁用指数记法。
 - 所有文字统一 22 pt（用户确认值），包括电流密度标注；优先坐标区内左下，沿底边右移。倍率按相对差 ≤2% 单链聚类，代表值取组内中位数；完整列表放不下时，坐标区顶边下移 60 px 后使用顶部页边，仍不缩字号，并写 `annotation_fallback=true` 与实际宽高比。底部坐标区外是最后手段，必须位于 xlabel 下方 ≥20 px、距画布底部 ≥40 px；空间不足明确失败，不静默处理。
 - 默认只画放电比容量；充放电两条保留为显式 `--capacity-series both`。
-- 全部圈默认绘制；`--cycle-range 5:1000` 仅用于生成对齐图。
+- 全部圈默认绘制；`--cycle-range A:B` 按原始 1-based 圈号裁剪，默认把裁剪起点重编号为 0，后续依次 0,1,2,…；`--keep-original-cycle-numbers` 可保留原号。审计同时写 `cycle_range_requested`、`cycle_range_applied`、`cycle_renumber` 与 `cycle_number_map`（orig_cycle → display_cycle）。倍率分段、CE/容量统计和轴范围均在裁剪后重算；请求越界明确失败。
 
 ### Step 3 — 自检后发布
 
@@ -72,7 +73,7 @@ $env:PYTHONPATH='<venv>\Lib\site-packages'
 
 ## 输出命名
 
-默认与输入主干一致：
+默认 `<NDA 原名>-<电流密度>-<活性质量>mg`，单倍率用 `j`，多倍率用 `minj-maxj`；`--name` 可覆盖：
 
 - `<stem>.tif`
 - `<stem>.fig`
@@ -89,7 +90,7 @@ $env:PYTHONPATH='<venv>\Lib\site-packages'
 - 版本 8 只存净容量，适配层按符号拆成充/放电；真实文件需与 BTSDA 核对。
 - 版本 130 metadata 的活性质量可能为 0 或读取位置不可靠；必须用真实样本核对。
 - 容量是工步内累积量，不能逐行求和。
-- 多倍率分段是当前工程实现，真实文件的分段边界与标注样式仍需用户确认。
+- 多倍率分段容差固定 5%，图上只标聚类后的倍率值，区间保留在审计。
 - MATLAB 不应直接读取 Polars；Python 输出后端无关 JSON spec。
 
 ## 数据安全

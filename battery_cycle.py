@@ -13,10 +13,14 @@ import os
 import shutil
 import sys
 
+import polars as pl
+
 import battery_core as core
 from cycle_metrics import (
+    apply_cycle_range,
     build_cycle_tables,
     diagnose_capacity_quantization,
+    drop_incomplete_last_cycle,
     insert_gap_nan,
     segment_currents,
 )
@@ -49,7 +53,7 @@ def _parse_cycle_range(text: str) -> tuple[int, int]:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Neware .nda 长循环双轴图（MATLAB headless）")
-    parser.add_argument("nda", help="输入 .nda 文件")
+    parser.add_argument("nda", help="输入 .nda 文件；配合 --batch 时传目录")
     parser.add_argument("--backend", choices=("matlab", "origin"), default="matlab")
     parser.add_argument("--outdir", default=os.path.dirname(os.path.abspath(__file__)))
     parser.add_argument("--name", default=None, help="显式覆盖默认输出主干（原名-电流密度-活性质量）")
@@ -66,7 +70,17 @@ def main(argv=None) -> int:
         help="MATLAB 可执行文件；默认先读 MATLAB_BIN，再查 PATH 中的 matlab",
     )
     parser.add_argument("--current-tolerance", type=float, default=0.05, help="倍率分段相对容差")
-    parser.add_argument("--cycle-range", type=_parse_cycle_range, default=None, help="只绘制指定圈区间，如 5:1000")
+    parser.add_argument(
+        "--cycle-range",
+        type=_parse_cycle_range,
+        default=None,
+        help="按原始 1-based 圈号裁剪，如 6:2171；默认裁剪后从 0 重新编号",
+    )
+    parser.add_argument(
+        "--keep-original-cycle-numbers",
+        action="store_true",
+        help="裁剪后保留原始圈号；默认将裁剪起点重编号为 0",
+    )
     parser.add_argument(
         "--require-charge-first",
         action="store_true",
@@ -93,19 +107,25 @@ def main(argv=None) -> int:
     )
     source_cycle_count = len(cycles)
     source_step_count = len(steps)
-    quantization = diagnose_capacity_quantization(nda.frame, cycles)
-    if args.cycle_range is not None:
-        start, end = args.cycle_range
-        selected_raw = {
-            cycle["cycle_raw"]
-            for cycle in cycles
-            if start <= cycle["cycle_display"] <= end
-        }
-        cycles = [cycle for cycle in cycles if cycle["cycle_raw"] in selected_raw]
-        steps = [step for step in steps if step["cycle_raw"] in selected_raw]
-        if not cycles:
-            raise ValueError("--cycle-range 范围内没有循环")
+    cycles, steps, drop_audit = drop_incomplete_last_cycle(cycles, steps)
+    if drop_audit["dropped_incomplete_last_cycle"]:
         segments = segment_currents(cycles, args.current_tolerance)
+    renumber = core.DEFAULT_RENUMBER_AFTER_RANGE and not args.keep_original_cycle_numbers
+    cycles, steps, range_audit = apply_cycle_range(
+        cycles, steps, args.cycle_range, renumber=renumber
+    )
+    if args.cycle_range is not None:
+        selected_raw = [int(cycle["cycle_raw"]) for cycle in cycles]
+        quant_frame = nda.frame.filter(pl.col("cycle_count").is_in(selected_raw))
+        segments = segment_currents(cycles, args.current_tolerance)
+    else:
+        dropped_raw = drop_audit["dropped_incomplete_last_cycle_raw"]
+        quant_frame = (
+            nda.frame.filter(pl.col("cycle_count") != int(dropped_raw))
+            if dropped_raw is not None
+            else nda.frame
+        )
+    quantization = diagnose_capacity_quantization(quant_frame, cycles)
     source_stem = os.path.splitext(os.path.basename(source))[0]
     default_stem = core.make_output_stem(source_stem, segments, mass_mg)
     stem = args.name or default_stem
@@ -171,6 +191,8 @@ def main(argv=None) -> int:
             "require_charge_first": bool(args.require_charge_first),
             "capacity_series": args.capacity_series,
             "cycle_range": list(args.cycle_range) if args.cycle_range else None,
+            **range_audit,
+            **drop_audit,
             "source_cycle_count": source_cycle_count,
             "source_step_count": source_step_count,
             "plotted_cycle_count": len(cycles),
@@ -188,6 +210,24 @@ def main(argv=None) -> int:
     print("容量模式:", nda.capacity_mode)
     print("活性质量: %.6g mg (%s)" % (mass_mg, mass_source))
     print("输出主干:", stem)
+    if drop_audit["dropped_incomplete_last_cycle"]:
+        print(
+            "末圈剔除: 原始圈号 %s，%d -> %d 圈"
+            % (
+                drop_audit["dropped_incomplete_last_cycle_display"],
+                drop_audit["cycle_count_before_drop"],
+                drop_audit["cycle_count_after_drop"],
+            )
+        )
+    if args.cycle_range is not None:
+        print(
+            "圈号裁剪: 请求 %s，实际 %s，%s"
+            % (
+                range_audit["cycle_range_requested"],
+                range_audit["cycle_range_applied"],
+                "已从 0 重编号" if range_audit["cycle_renumber"] else "保留原始圈号",
+            )
+        )
     print("循环数:", len(cycles), "工步数:", len(steps), "记录数:", spec["audit"]["record_count"])
     print("电流密度分段:", ", ".join(segment["label"] for segment in segments))
     print("循环号来源:", nda.cycle_source, "工步号来源:", nda.step_source)
